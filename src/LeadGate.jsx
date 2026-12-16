@@ -48,44 +48,62 @@ export default function LeadGate({ onUnlock }) {
 
   return (
     <div className="gate-overlay">
-      <div className="gate-modal">
-        <img src={sparkqbLogo} alt="SparkQB" className="gate-logo" />
-        <h1 className="gate-title">Film Tool</h1>
-        <p className="gate-sub">Enter your email to get started. Free to use.</p>
+      <div className="gate-hero">
+        <div className="gate-nav">
+          <img src={sparkqbLogo} alt="SparkQB" className="gate-logo" />
+          <span className="gate-tag">Free to use</span>
+        </div>
 
-        <form onSubmit={handleSubmit} className="gate-form">
-          <input
-            className="gate-input"
-            type="email"
-            placeholder="your@email.com"
-            value={email}
-            onChange={e => setEmail(e.target.value)}
-            autoComplete="email"
-            autoFocus
-            required
-          />
+        <div className="gate-modal">
+          <h1 className="gate-title">Film Tool</h1>
+          <p className="gate-sub">Break down your film frame by frame. <em>Enter your email to get started.</em></p>
 
-          <div className="gate-roles">
-            {ROLES.map(r => (
-              <button
-                key={r.id}
-                type="button"
-                className={`gate-role-btn ${role === r.id ? 'active' : ''}`}
-                onClick={() => setRole(r.id)}
-              >
-                {r.label}
-              </button>
-            ))}
-          </div>
+          <form onSubmit={handleSubmit} className="gate-form">
+            <label className="gate-field">
+              <span className="gate-field-label">Email</span>
+              <input
+                className="gate-input"
+                type="email"
+                placeholder="you@email.com"
+                value={email}
+                onChange={e => setEmail(e.target.value)}
+                autoComplete="email"
+                autoFocus
+                required
+              />
+            </label>
 
-          {error && <p className="gate-error">{error}</p>}
+            <div className="gate-field">
+              <span className="gate-field-label">I am a</span>
+              <div className="gate-roles">
+                {ROLES.map(r => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    className={`gate-role-btn ${role === r.id ? 'active' : ''}`}
+                    onClick={() => setRole(r.id)}
+                  >
+                    {r.label}
+                  </button>
+                ))}
+              </div>
+            </div>
 
-          <button type="submit" className="gate-submit" disabled={loading}>
-            {loading ? 'LOADING…' : 'GET STARTED →'}
-          </button>
-        </form>
+            {error && <p className="gate-error">{error}</p>}
 
-        <p className="gate-fine">No password needed. No spam.</p>
+            <button type="submit" className="gate-submit" disabled={loading}>
+              {loading ? 'Loading…' : 'Get started'}
+              <span className="arrow-box" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M5 12h14M12 5l7 7-7 7"/>
+                </svg>
+              </span>
+            </button>
+          </form>
+
+          <p className="gate-fine">No password needed. No spam.</p>
+        </div>
       </div>
     </div>
   )

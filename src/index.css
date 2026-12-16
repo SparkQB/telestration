@@ -1,25 +1,34 @@
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
+/* SparkQB design tokens (from the Spark QB Programs App, dark theme) */
 :root {
-  --black:   #101214;
-  --black2:  #161a1d;
-  --black3:  #1d2226;
-  --black4:  #242a2f;
-  --white:   #F8F8F8;
-  --green:   #B2FF00;
-  --blue:    #004FFF;
-  --red:     #FF0400;
-  --muted:   rgba(248,248,248,0.35);
-  --border:  rgba(248,248,248,0.07);
-  --border2: rgba(178,255,0,0.18);
+  --bg:          #101214;
+  --card:        #000000;
+  --card-border: #2a2e33;
+  --surface:     #1a1d21;
+  --track:       #2a2e33;
+  --text:        #ffffff;
+  --muted:       #9aa0a6;
+  --lime:        #B2FF00;
+  --blue:        #004FFF;
+  --red:         #FF0400;
+  --ink:         #101214;
+
+  --font-display: 'Anton', sans-serif;
+  --font-body:    'Roboto', sans-serif;
+  --font-mono:    'Roboto Mono', monospace;
+
+  --r-card: 6px;
+  --r-sm:   4px;
+  --r-tag:  3px;
 }
 
 html, body, #root {
   height: 100%; width: 100%;
   overflow: hidden;
-  background: var(--black);
-  color: var(--white);
-  font-family: 'Inter', sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-body);
   touch-action: none;
   -webkit-tap-highlight-color: transparent;
   user-select: none;
@@ -30,22 +39,30 @@ button { font-family: inherit; cursor: pointer; border: none; background: none; 
 
 input[type=range] {
   -webkit-appearance: none;
+  appearance: none;
   background: transparent;
   outline: none;
   cursor: pointer;
 }
 input[type=range]::-webkit-slider-runnable-track {
-  height: 4px; background: var(--black4); border-radius: 2px;
+  height: 6px; background: var(--track); border-radius: 3px;
+}
+input[type=range]::-moz-range-track {
+  height: 6px; background: var(--track); border-radius: 3px;
 }
 input[type=range]::-webkit-slider-thumb {
   -webkit-appearance: none;
   width: 16px; height: 16px; border-radius: 50%;
-  background: var(--white); border: 2px solid var(--green);
-  margin-top: -6px;
+  background: var(--lime); border: 2px solid var(--card);
+  margin-top: -5px;
+}
+input[type=range]::-moz-range-thumb {
+  width: 12px; height: 12px; border-radius: 50%;
+  background: var(--lime); border: 2px solid var(--card);
 }
 input[type=color] {
   -webkit-appearance: none;
   width: 28px; height: 28px; border-radius: 50%;
-  border: 2px solid var(--border); cursor: pointer;
-  padding: 2px; background: var(--black3);
+  border: 1px solid var(--card-border); cursor: pointer;
+  padding: 2px; background: var(--surface);
 }

@@ -55,6 +55,12 @@ const I = ({ d, size = 20, sw = 1.8, fill = 'none' }) => (
   </svg>
 )
 
+const ArrowBox = ({ size = 14 }) => (
+  <span className="arrow-box" aria-hidden="true">
+    <I d="M5 12h14M12 5l7 7-7 7" size={size} sw={2.6}/>
+  </span>
+)
+
 // ── Tools ─────────────────────────────────────────────────────────────────────
 const TOOLS = [
   { id:'pen',    label:'Pen',   icon:'M12 20h9M16.5 3.5a2.121 2.121 0 013 3L7 19l-4 1 1-4L16.5 3.5z' },
@@ -492,12 +498,8 @@ export default function App() {
     if (videoMeta && vidRef.current) {
       ctx.drawImage(vidRef.current, 0, 0, c.width, c.height)
     } else {
-      ctx.fillStyle = '#0a0c0e'
+      ctx.fillStyle = '#101214'
       ctx.fillRect(0, 0, c.width, c.height)
-      ctx.fillStyle = 'rgba(248,248,248,0.18)'
-      ctx.font = "500 15px Inter, sans-serif"
-      ctx.textAlign = 'center'
-      ctx.fillText('Tap LOAD FILM to get started', c.width/2, c.height/2)
     }
   }, [videoMeta])
 
@@ -1033,6 +1035,7 @@ export default function App() {
         <img src={sparkqbLogo} alt="SparkQB" className="sl-logo sl-logo-full" />
         <img src={sparkqbMark} alt="SparkQB" className="sl-logo sl-logo-mark" />
         <div className="topbar-actions">
+          <div className="tb-group">
           <button className="tb-btn" disabled={!canUndo} onClick={undo} title="Undo">
             <I d="M9 14L4 9l5-5M4 9h11a5 5 0 010 10h-3" size={18}/>
           </button>
@@ -1047,18 +1050,19 @@ export default function App() {
           <button className="tb-btn red" onClick={() => { push([]); setSelId(null); trackingRef.current = {}; setTracking({}) }} title="Clear all">
             <I d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" size={18}/>
           </button>
+          </div>
           <button className={`pose-btn ${poseEnabled ? 'active' : ''}`}
             onClick={togglePose} title="Toggle pose detection"
             disabled={poseStatus === 'loading'}>
             {poseStatus === 'loading'
-              ? <><span className="spin">⟳</span> POSE…</>
-              : <><I d="M12 2a5 5 0 015 5 5 5 0 01-5 5 5 5 0 01-5-5 5 5 0 015-5M5 20a7 7 0 0114 0" size={16}/> JOINTS</>
+              ? <><span className="spin">⟳</span> <span className="pose-label">Pose…</span></>
+              : <><I d="M12 2a5 5 0 015 5 5 5 0 01-5 5 5 5 0 01-5-5 5 5 0 015-5M5 20a7 7 0 0114 0" size={16}/> <span className="pose-label">Joints</span></>
             }
           </button>
 
           <button className="load-btn" onClick={() => fileRef.current?.click()}>
-            <I d="M15 10l4.553-2.069A1 1 0 0121 8.82v6.36a1 1 0 01-1.447.889L15 14M3 8a2 2 0 012-2h10a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V8z" size={16}/>
-            LOAD FILM
+            <span>Load<span className="load-label-long"> film</span></span>
+            <ArrowBox/>
           </button>
         </div>
       </header>
@@ -1145,6 +1149,20 @@ export default function App() {
         />
 
         </div>{/* end canvas-transform */}
+
+        {!videoMeta && (
+          <div className="empty-state">
+            <div className="empty-card" onClick={e => e.stopPropagation()}>
+              <span className="empty-tag">Film tool</span>
+              <h1 className="empty-title">Load your film</h1>
+              <p className="empty-body">Pick a clip to draw on it, measure angles and step through it frame by frame.</p>
+              <button className="load-btn lg" onClick={() => fileRef.current?.click()}>
+                Load film
+                <ArrowBox/>
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Zoom reset button — only shows when zoomed */}
         {zoom > 1.05 && (
@@ -1396,13 +1414,14 @@ export default function App() {
       {lblModal && (
         <div className="modal-bg" onClick={() => setLblModal(null)}>
           <div className="modal" onClick={e => e.stopPropagation()}>
-            <h3>PLAYER LABEL</h3>
-            <input value={lblVal} onChange={e => setLblVal(e.target.value)}
+            <h3>Player label</h3>
+            <label className="modal-label" htmlFor="player-label">Label</label>
+            <input id="player-label" value={lblVal} onChange={e => setLblVal(e.target.value)}
               onKeyDown={e => e.key==='Enter' && commitLabel()}
               placeholder="QB, WR, 12…" className="modal-input" autoFocus/>
             <div className="modal-row">
               <button className="btn-sec" onClick={() => setLblModal(null)}>Cancel</button>
-              <button className="btn-pri" onClick={commitLabel}>Place →</button>
+              <button className="btn-pri" onClick={commitLabel}>Place <ArrowBox/></button>
             </div>
           </div>
         </div>
