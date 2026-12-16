@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { supabase } from './supabase.js'
 import sparkqbLogo from './assets/sparkqb-logo.svg'
-import iconArrow from './assets/icon-arrow.svg'
+import iconArrow from './assets/icon-arrow-dark.svg'
+import iconCheck from './assets/icon-check.svg'
 
 const ROLES = [
   { id: 'athlete_parent', label: 'Athlete / Parent' },
@@ -84,10 +85,14 @@ export default function LeadGate({ onUnlock }) {
                   <button
                     key={r.id}
                     type="button"
-                    className={`gate-role-btn ${role === r.id ? 'active' : ''}`}
+                    aria-pressed={role === r.id}
+                    className={`gate-btn gate-role-btn ${role === r.id ? 'active' : ''}`}
                     onClick={() => setRole(r.id)}
                   >
                     {r.label}
+                    <span className="gate-box" aria-hidden="true">
+                      {role === r.id && <img src={iconCheck} alt="" width={16} height={16}/>}
+                    </span>
                   </button>
                 ))}
               </div>
@@ -95,9 +100,9 @@ export default function LeadGate({ onUnlock }) {
 
             {error && <p className="gate-error">{error}</p>}
 
-            <button type="submit" className="load-btn lg gate-submit" disabled={loading}>
+            <button type="submit" className="gate-btn gate-submit" disabled={loading}>
               {loading ? 'Loading…' : 'Get started'}
-              <span className="arrow-box" aria-hidden="true">
+              <span className="gate-box" aria-hidden="true">
                 <img src={iconArrow} alt="" width={14} height={14}/>
               </span>
             </button>
