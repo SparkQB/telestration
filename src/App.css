@@ -333,6 +333,7 @@ input  { outline: none; }
   font-size: 20px; letter-spacing: 0.15em;
   cursor: pointer; transition: transform .15s;
 }
+.gate-arrow { font-family: 'Inter', 'Roboto', sans-serif; font-weight: 700; font-size: 22px; line-height: 1; letter-spacing: 0; }
 .gate-submit .arrow-box { background: var(--lime); color: var(--ink); border-radius: var(--r-tag); width: 32px; height: 32px; }
 .gate-submit:hover:not(:disabled) { transform: translateY(-1px); }
 .gate-submit:disabled { opacity: 0.6; cursor: wait; }

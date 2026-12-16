@@ -1,6 +1,7 @@
 import React, { useRef, useEffect, useState, useCallback } from 'react'
 import sparkqbLogo from './assets/sparkqb-logo.svg'
 import sparkqbMark from './assets/sparkqb-logomark.svg'
+import iconArrow from './assets/icon-arrow.svg'
 import LeadGate, { isLeadSubmitted } from './LeadGate.jsx'
 import { loadPose, drawPoseOverlay, ANGLE_JOINTS, calcJointAngle } from './pose.js'
 import './App.css'
@@ -55,9 +56,9 @@ const I = ({ d, size = 20, sw = 1.8, fill = 'none' }) => (
   </svg>
 )
 
-const ArrowBox = ({ size = 14 }) => (
+const ArrowBox = () => (
   <span className="arrow-box" aria-hidden="true">
-    <I d="M5 12h14M12 5l7 7-7 7" size={size} sw={2.6}/>
+    <img src={iconArrow} alt="" width={14} height={14}/>
   </span>
 )
 

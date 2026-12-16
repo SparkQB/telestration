@@ -93,12 +93,7 @@ export default function LeadGate({ onUnlock }) {
 
             <button type="submit" className="gate-submit" disabled={loading}>
               {loading ? 'Loading…' : 'Get started'}
-              <span className="arrow-box" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                  strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M5 12h14M12 5l7 7-7 7"/>
-                </svg>
-              </span>
+              <span className="arrow-box gate-arrow" aria-hidden="true">→</span>
             </button>
           </form>
 
