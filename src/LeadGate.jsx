@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { supabase } from './supabase.js'
 import sparkqbLogo from './assets/sparkqb-logo.svg'
+import iconArrow from './assets/icon-arrow.svg'
 
 const ROLES = [
   { id: 'athlete_parent', label: 'Athlete / Parent' },
@@ -51,12 +52,15 @@ export default function LeadGate({ onUnlock }) {
       <div className="gate-hero">
         <div className="gate-nav">
           <img src={sparkqbLogo} alt="SparkQB" className="gate-logo" />
-          <span className="gate-tag">Free to use</span>
+          <span className="gate-tag">Film tool</span>
         </div>
 
         <div className="gate-modal">
-          <h1 className="gate-title">Film Tool</h1>
-          <p className="gate-sub">Break down your film frame by frame. <em>Enter your email to get started.</em></p>
+          <h1 className="gate-title">Break it down.</h1>
+          <p className="gate-sub">
+            Draw on your film, measure joint angles and step through every throw frame by frame.
+            <em>Enter your email to get started. It's free.</em>
+          </p>
 
           <form onSubmit={handleSubmit} className="gate-form">
             <label className="gate-field">
@@ -91,13 +95,15 @@ export default function LeadGate({ onUnlock }) {
 
             {error && <p className="gate-error">{error}</p>}
 
-            <button type="submit" className="gate-submit" disabled={loading}>
+            <button type="submit" className="load-btn lg gate-submit" disabled={loading}>
               {loading ? 'Loading…' : 'Get started'}
-              <span className="arrow-box gate-arrow" aria-hidden="true">→</span>
+              <span className="arrow-box" aria-hidden="true">
+                <img src={iconArrow} alt="" width={14} height={14}/>
+              </span>
             </button>
           </form>
 
-          <p className="gate-fine">No password needed. No spam.</p>
+          <p className="gate-fine">No password. No spam.</p>
         </div>
       </div>
     </div>
