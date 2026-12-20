@@ -17,6 +17,37 @@ QB film annotation tool — built with React + Vite.
 - Football field mode for play drawing
 - SparkQB brand — SpinLab logo, Anton / Roboto Mono / Inter typography
 
+## Face blur tracking
+
+Draw a **Blur** circle over an athlete's head, then tap **TRACK FACE**. The app
+steps through the clip from the current frame to the end and finds the head in
+every frame, so the blur stays locked on during playback, scrubbing and export.
+
+Each frame it uses, in order:
+
+1. **Pose model** (MediaPipe Pose Landmarker, lite): finds the person from any
+   angle (front, side or back) and places the head from the ears, eyes, nose
+   and shoulders.
+2. **Face detector** (face-api.js SSD MobileNet): when it also sees the face,
+   the blur circle is widened to cover it.
+3. **Appearance matching**: for frames where neither model finds the head
+   (head cut off at the frame edge, ball in front of it), the head's image patch
+   from nearby frames is matched instead.
+
+Positions are smoothed over time and stored per frame.
+
+Model files are served by the app itself:
+
+- `public/models/pose_landmarker_lite.task` (committed)
+- `public/faceapi/` (committed)
+- `public/mediapipe/wasm/` (copied from `node_modules` by `npm install`; not committed)
+
+## Frame stepping
+
+The frame rate is read from the MP4/MOV file itself (iPhone, Android and most
+cameras). For files that don't store it (e.g. WebM), it's measured the first
+time the clip plays. Frame steps always land on the exact next/previous frame.
+
 ---
 
 ## Local Development

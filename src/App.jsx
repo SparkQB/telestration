@@ -5,6 +5,7 @@ import LeadGate, { isLeadSubmitted } from './LeadGate.jsx'
 import { loadPose, drawPoseOverlay, ANGLE_JOINTS, calcJointAngle } from './pose.js'
 import { probeFrameRate, FpsEstimator, frameIndex, lastFrameIndex, frameCenterTime, formatFps } from './video.js'
 import { loadFaceDetector, detectFaces, trackStep, insertPoint, hasPointNear, sampleTrack } from './faceTrack.js'
+import { loadPoseHead, detectHeads } from './poseHead.js'
 import './App.css'
 
 // ── Icons ─────────────────────────────────────────────────────────────────────
@@ -584,17 +585,20 @@ export default function App() {
     const v = vidRef.current
     if (!v || !v.videoWidth) return
     // Copy the frame now: the video may move on while the detector runs
-    const scale = Math.min(1, 640 / Math.max(v.videoWidth, v.videoHeight))
+    // 1280px keeps enough detail for a distant athlete's head
+    const scale = Math.min(1, 1280 / Math.max(v.videoWidth, v.videoHeight))
     const snap = snapRef.current || (snapRef.current = document.createElement('canvas'))
     snap.width = Math.round(v.videoWidth * scale)
     snap.height = Math.round(v.videoHeight * scale)
     snap.getContext('2d').drawImage(v, 0, 0, snap.width, snap.height)
 
-    const faces = (await detectFaces(snap)).map(f => ({ cx: f.cx / scale, cy: f.cy / scale, r: f.r / scale }))
+    const toVideo = f => ({ cx: f.cx / scale, cy: f.cy / scale, r: f.r / scale })
+    const heads = (await detectHeads(snap)).map(toVideo)
+    const faces = (await detectFaces(snap)).map(toVideo)
     ids.forEach(id => {
       const td = trackDataRef.current[id]
       if (!td || !trackingRef.current[id]) return // untracked/erased meanwhile
-      const p = trackStep(faces, snap, scale, td, t)
+      const p = trackStep(faces, heads, snap, scale, td, t)
       if (p) insertPoint(td.pts, p, 0.25 / fpsRef.current)
     })
   }
@@ -734,7 +738,9 @@ export default function App() {
     if (!shape || !v?.videoWidth || !c) return
     setTfStatus('loading')
     try {
-      await loadFaceDetector()  // preload — shows spinner while loading
+      // Preload both models (shows spinner). Pose is optional: if it can't
+      // run on this device, tracking falls back to face + appearance.
+      await Promise.all([loadFaceDetector(), loadPoseHead().catch(e => console.warn('[SparkQB] Pose unavailable:', e))])
       setTfStatus('ready')
     } catch(e) {
       console.error('[SparkQB] Model load failed:', e)

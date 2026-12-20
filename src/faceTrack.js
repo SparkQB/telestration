@@ -1,7 +1,9 @@
 // ── Face tracking for blur circles ───────────────────────────────────────────
 //
-// A track is a time-sorted list of detections { t, cx, cy, r } in *video pixel*
-// coordinates, keyed by the exact media time of the frame they were found in.
+// A track is a time-sorted list of detections in *video pixel* coordinates,
+// keyed by the media time of the frame they were found in. Each point has the
+// head itself ({ cx, cy, r }, used for matching the next frame) and the blur
+// circle to draw ({ bx, by, br }, which may be widened to cover the face too).
 // Display position for any frame is sampled from the track with temporal
 // smoothing, so scrubbing, replays and exports all line up with the video.
 
@@ -73,26 +75,41 @@ function predict(pts, t) {
   return { cx: p0.cx + vx * d, cy: p0.cy + vy * d, r: p0.r, dt: Math.abs(t - p0.t) }
 }
 
-// Pick the detected face that continues this track at time t, or null.
-// Gates on distance from the predicted position (looser the longer it's been
-// since a detection) and on size, so the blur doesn't hop to someone else.
-export function matchFace(faces, pts, seed, t) {
-  let ref, maxDist, sizeLo, sizeHi
-  if (pts.length) {
-    ref = predict(pts, t)
-    maxDist = ref.r * (1 + 3 * Math.min(ref.dt, 1))
-    sizeLo = 0.6; sizeHi = 1.7
-  } else {
-    ref = seed                       // first detection: the circle the user drew
-    maxDist = Math.max(seed.r * 1.5, 30)
-    sizeLo = 0.3; sizeHi = 3
+// Pick the detection (face or pose head) that continues this track at time t,
+// or null. Gates on distance and size so the blur doesn't hop to someone else.
+// A detection is accepted if it fits either of two references:
+//  - the whole track, appearance-matched frames included (right when
+//    appearance matching followed the head through a gap), or
+//  - the last frame a model saw the head, held still rather than extrapolated,
+//    with a limit that widens over time (right when appearance matching
+//    wandered off onto the background), so a model detection wins the track back.
+function gates(allPts, seed, t) {
+  if (!allPts.length) {
+    // First detection: the circle the user drew
+    return [{ ref: seed, maxDist: Math.max(seed.r * 1.5, 30), lo: 0.3, hi: 3 }]
   }
-  let best = null, bestD = Infinity
-  for (const f of faces) {
-    const d = Math.hypot(f.cx - ref.cx, f.cy - ref.cy)
-    const ratio = f.r / ref.r
-    if (d > maxDist || ratio < sizeLo || ratio > sizeHi) continue
-    if (d < bestD) { bestD = d; best = f }
+  const out = []
+  const p = predict(allPts, t)
+  out.push({ ref: p, maxDist: p.r * (1 + 3 * Math.min(p.dt, 1)), lo: 0.5, hi: 2 })
+  const model = allPts.filter(q => q.src !== 'look')
+  if (model.length && model.length !== allPts.length) {
+    const last = nearestPoint(model, t), dt = Math.abs(t - last.t)
+    const ref = dt < 0.1 ? predict(model, t) : last
+    out.push({ ref, maxDist: last.r * (1 + 6 * Math.min(dt, 1)), lo: 0.5, hi: 2 })
+  }
+  return out
+}
+
+export function matchFace(faces, allPts, seed, t) {
+  let best = null, bestScore = Infinity
+  for (const g of gates(allPts, seed, t)) {
+    for (const f of faces) {
+      const d = Math.hypot(f.cx - g.ref.cx, f.cy - g.ref.cy)
+      const ratio = f.r / g.ref.r
+      if (d > g.maxDist || ratio < g.lo || ratio > g.hi) continue
+      const score = d / g.maxDist   // how comfortably it fits this gate
+      if (score < bestScore) { bestScore = score; best = f }
+    }
   }
   return best
 }
@@ -139,10 +156,10 @@ function lerpGap(pts, t) {
   const a = pts[i - 1], b = pts[i]
   if (a && b && b.t - a.t <= 1) {
     const k = (t - a.t) / (b.t - a.t)
-    return { cx: a.cx + (b.cx - a.cx) * k, cy: a.cy + (b.cy - a.cy) * k, r: a.r + (b.r - a.r) * k }
+    return { cx: a.bx + (b.bx - a.bx) * k, cy: a.by + (b.by - a.by) * k, r: a.br + (b.br - a.br) * k }
   }
   const n = nearestPoint(pts, t)
-  return { cx: n.cx, cy: n.cy, r: n.r }
+  return { cx: n.bx, cy: n.by, r: n.br }
 }
 
 export function sampleTrack(pts, t, fps) {
@@ -156,9 +173,9 @@ export function sampleTrack(pts, t, fps) {
   const base = (!winP.length || !winR.length) ? lerpGap(pts, t) : null
 
   return {
-    cx: winP.length ? localLinear(winP, t, sigP, 'cx') : base.cx,
-    cy: winP.length ? localLinear(winP, t, sigP, 'cy') : base.cy,
-    r:  winR.length ? weightedMean(winR, t, sigR, 'r')   : base.r,
+    cx: winP.length ? localLinear(winP, t, sigP, 'bx') : base.cx,
+    cy: winP.length ? localLinear(winP, t, sigP, 'by') : base.cy,
+    r:  winR.length ? weightedMean(winR, t, sigR, 'br')  : base.r,
   }
 }
 
@@ -168,10 +185,11 @@ export function sampleTrack(pts, t, fps) {
 // nearest tracked frame (normalised cross-correlation), near the predicted
 // position. The detector re-anchors the track whenever it fires again.
 
-const TPL = 16        // template half-size after normalising the head to this radius
-const SEARCH = 1.0    // search margin, in head radii, around the prediction
+const TPL = 16          // template half-size after normalising the head to this radius
 const SCALES = [0.92, 1, 1.08]
 const MIN_SCORE = 0.6
+const MIN_TEXTURE = 0.5 // matched patch must have >= this share of the template's contrast
+const LOST_FOR = 3      // seconds to keep searching after losing the head (ball in front, etc.)
 
 let scratch = null
 function grayPatch(src, cx, cy, half, n) {
@@ -197,22 +215,23 @@ function blend(a, b, k) {
   return out
 }
 
-// Best match for template tpl near (cx, cy, r) in src. Returns { cx, cy, r, score }.
-function matchTemplate(src, tpl, cx, cy, r) {
-  const n = TPL * 2, m = Math.round(TPL * (1 + SEARCH)) * 2
+// Best match for template tpl within `search` head radii of (cx, cy, r) in src.
+// Returns { cx, cy, r, score } or null.
+function matchTemplate(src, tpl, cx, cy, r, search) {
+  const n = TPL * 2, m = Math.round(TPL * (1 + search)) * 2
   let tSum = 0, tSq = 0
   for (const v of tpl) { tSum += v; tSq += v * v }
   const N = n * n, tMean = tSum / N
   const tStd = Math.sqrt(Math.max(1e-6, tSq / N - tMean * tMean))
   if (tStd < 2) return null // flat patch: nothing to lock onto
 
-  const span = m - n + 1
+  const span = m - n + 1, mid = (span - 1) / 2
   let best = null
   for (const s of SCALES) {
     const unit = (r * s) / TPL                 // src px per patch px
     const S = grayPatch(src, cx, cy, (m / 2) * unit, m)
-    const scores = new Float32Array(span * span)
-    let bi = 0
+    const scores = new Float32Array(span * span).fill(-1)
+    let bi = -1, bRank = -Infinity
     for (let oy = 0; oy < span; oy++) {
       for (let ox = 0; ox < span; ox++) {
         let sSum = 0, sSq = 0, cross = 0
@@ -227,10 +246,14 @@ function matchTemplate(src, tpl, cx, cy, r) {
         const sStd = Math.sqrt(Math.max(1e-6, sSq / N - sMean * sMean))
         const i = oy * span + ox
         scores[i] = (cross / N - sMean * tMean) / (sStd * tStd)
-        if (scores[i] > scores[bi]) bi = i
+        // Sky, grass and other flat areas can correlate by chance: skip them
+        if (sStd < tStd * MIN_TEXTURE) continue
+        // Prefer the nearer of two similar matches (distance in head radii)
+        const rank = scores[i] - 0.04 * Math.hypot(ox - mid, oy - mid) / TPL
+        if (rank > bRank) { bRank = rank; bi = i }
       }
     }
-    if (best && scores[bi] <= best.score) continue
+    if (bi < 0 || (best && bRank <= best.rank)) continue
     // Sub-pixel peak: fit a parabola through the neighbours in x and y, so
     // small rounding errors don't add up frame after frame
     const ox = bi % span, oy = (bi / span) | 0
@@ -238,6 +261,7 @@ function matchTemplate(src, tpl, cx, cy, r) {
     const fx = ox > 0 && ox < span - 1 ? sub(scores[bi - 1], scores[bi], scores[bi + 1]) : 0
     const fy = oy > 0 && oy < span - 1 ? sub(scores[bi - span], scores[bi], scores[bi + span]) : 0
     best = {
+      rank: bRank,
       score: scores[bi],
       cx: cx + (ox + fx + TPL - m / 2) * unit,
       cy: cy + (oy + fy + TPL - m / 2) * unit,
@@ -247,25 +271,53 @@ function matchTemplate(src, tpl, cx, cy, r) {
   return best
 }
 
-// One tracking step for frame t. faces/seed/points are in video px; snap is the
-// frame image, `scale` = snap px per video px. Returns the new point or null.
-export function trackStep(faces, snap, scale, td, t) {
-  const det = matchFace(faces, td.pts, td.seed, t)
-  if (det) {
-    // Detector hit: re-anchor appearance on it
-    return { t, ...det, src: 'face', tpl: extractTemplate(snap, det.cx * scale, det.cy * scale, det.r * scale) }
+// Smallest circle covering both circles
+function enclose(a, b) {
+  const d = Math.hypot(b.cx - a.cx, b.cy - a.cy)
+  if (d + b.r <= a.r) return { cx: a.cx, cy: a.cy, r: a.r }
+  if (d + a.r <= b.r) return { cx: b.cx, cy: b.cy, r: b.r }
+  const R = (d + a.r + b.r) / 2, k = (R - a.r) / d
+  return { cx: a.cx + (b.cx - a.cx) * k, cy: a.cy + (b.cy - a.cy) * k, r: R }
+}
+
+// One tracking step for frame t. `faces` (face detector) and `heads` (pose
+// model) are in video px; snap is the frame image, `scale` = snap px per video
+// px. Returns the new point or null.
+//
+// Priority: the pose head (works from any angle), widened to also cover the
+// face when the face detector sees it; then the face alone; then appearance
+// matching for frames where neither model finds the head.
+export function trackStep(faces, heads, snap, scale, td, t) {
+  const head = matchFace(heads, td.pts, td.seed, t)
+  const face = matchFace(faces, td.pts, td.seed, t)
+  const point = (core, show, src, tpl) => ({ t, cx: core.cx, cy: core.cy, r: core.r, bx: show.cx, by: show.cy, br: show.r, src, tpl })
+  const tplOf = c => extractTemplate(snap, c.cx * scale, c.cy * scale, c.r * scale)
+
+  if (head && face && Math.hypot(head.cx - face.cx, head.cy - face.cy) < head.r + face.r) {
+    // Track the head; draw a circle that also covers the face
+    return point(head, enclose(head, { ...face, r: face.r * 0.85 }), 'pose+face', tplOf(head))
   }
+  if (head) return point(head, head, 'pose', tplOf(head))
+  if (face) return point(face, face, 'face', tplOf(face))
+
   if (!td.pts.length) {
-    // No face under the circle on the first frame: track what was circled
-    const s = td.seed
-    return { t, cx: s.cx, cy: s.cy, r: s.r, src: 'seed', tpl: extractTemplate(snap, s.cx * scale, s.cy * scale, s.r * scale) }
+    // Nothing found under the circle on the first frame: track what was circled
+    return point(td.seed, td.seed, 'seed', tplOf(td.seed))
   }
   const ref = nearestPoint(td.pts, t)
-  const pred = predict(td.pts, t)
-  if (!ref.tpl || Math.abs(ref.t - t) > 0.5) return null
-  const m = matchTemplate(snap, ref.tpl, pred.cx * scale, pred.cy * scale, pred.r * scale)
+  const gap = Math.abs(ref.t - t)
+  if (!ref.tpl || gap > LOST_FOR) return null
+  // Just lost it: search around the predicted position. Lost for a while
+  // (e.g. the ball passed in front): search wider around where it was last seen.
+  const fresh = gap < 0.1
+  const c = fresh ? predict(td.pts, t) : ref
+  const search = fresh ? 1 : Math.min(3, 1 + 4 * gap)
+  const m = matchTemplate(snap, ref.tpl, c.cx * scale, c.cy * scale, ref.r * scale, search)
   if (!m || m.score < MIN_SCORE) return null
-  const fresh = extractTemplate(snap, m.cx, m.cy, m.r)
-  // Adapt slowly to the head turning, without drifting off it in one step
-  return { t, cx: m.cx / scale, cy: m.cy / scale, r: m.r / scale, src: 'look', tpl: blend(ref.tpl, fresh, 0.35) }
+  const core = { cx: m.cx / scale, cy: m.cy / scale, r: m.r / scale }
+  // Keep the last drawn circle's size relative to the head
+  const k = ref.br / ref.r
+  const show = { cx: core.cx + (ref.bx - ref.cx), cy: core.cy + (ref.by - ref.cy), r: core.r * k }
+  // Adapt gradually to the head turning, without drifting off it in one step
+  return point(core, show, 'look', blend(ref.tpl, extractTemplate(snap, m.cx, m.cy, m.r), 0.2))
 }
