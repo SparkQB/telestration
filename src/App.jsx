@@ -4,7 +4,7 @@ import sparkqbMark from './assets/sparkqb-logomark.svg'
 import LeadGate, { isLeadSubmitted } from './LeadGate.jsx'
 import { loadPose, drawPoseOverlay, ANGLE_JOINTS, calcJointAngle } from './pose.js'
 import { probeFrameRate, FpsEstimator, frameIndex, lastFrameIndex, frameCenterTime, formatFps } from './video.js'
-import { loadFaceDetector, detectFaces, matchFace, insertPoint, hasPointNear, sampleTrack } from './faceTrack.js'
+import { loadFaceDetector, detectFaces, trackStep, insertPoint, hasPointNear, sampleTrack } from './faceTrack.js'
 import './App.css'
 
 // ── Icons ─────────────────────────────────────────────────────────────────────
@@ -594,8 +594,8 @@ export default function App() {
     ids.forEach(id => {
       const td = trackDataRef.current[id]
       if (!td || !trackingRef.current[id]) return // untracked/erased meanwhile
-      const m = matchFace(faces, td.pts, td.seed, t)
-      if (m) insertPoint(td.pts, { t, ...m }, 0.25 / fpsRef.current)
+      const p = trackStep(faces, snap, scale, td, t)
+      if (p) insertPoint(td.pts, p, 0.25 / fpsRef.current)
     })
   }
 
@@ -649,19 +649,12 @@ export default function App() {
         frameTimeRef.current = t
         await detectForFrame([id], t)
         setTrackJob({ id, progress: (k - k0 + 1) / (kLast - k0 + 1) })
-        // Nothing under the circle at the start: give up early
-        if ((k - k0) / stride >= 9 && !trackDataRef.current[id]?.pts.length) break
       }
     } catch (e) {
       console.error('[SparkQB] Tracking pass failed:', e)
     } finally {
       passRef.current = null
       setTrackJob(null)
-      const td = trackDataRef.current[id]
-      if (td && !td.pts.length) {
-        stopTracking(id)
-        alert('No face found inside the blur circle. Move to a frame where the face is visible, draw the circle over it, and try again.')
-      }
       // Back to where tracking started
       const t0 = frameCenterTime(k0, fps)
       await seekAndWait(v, t0)
