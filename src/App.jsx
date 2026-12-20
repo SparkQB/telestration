@@ -3,49 +3,9 @@ import sparkqbLogo from './assets/sparkqb-logo.svg'
 import sparkqbMark from './assets/sparkqb-logomark.svg'
 import LeadGate, { isLeadSubmitted } from './LeadGate.jsx'
 import { loadPose, drawPoseOverlay, ANGLE_JOINTS, calcJointAngle } from './pose.js'
+import { probeFrameRate, FpsEstimator, frameIndex, lastFrameIndex, frameCenterTime, formatFps } from './video.js'
+import { loadFaceDetector, detectFaces, matchFace, insertPoint, hasPointNear, sampleTrack } from './faceTrack.js'
 import './App.css'
-
-// ── Face detection — face-api.js (Safari compatible, self-hosted) ────────────
-let faceApiPromise = null
-
-function getFaceApi() {
-  if (!faceApiPromise) {
-    faceApiPromise = import('face-api.js').then(async (faceapi) => {
-      const base = window.location.origin + '/faceapi'
-      console.log('[SparkQB] Loading face-api.js models from:', base)
-
-      // Load detection + landmark models in parallel
-      await Promise.all([
-        faceapi.nets.ssdMobilenetv1.loadFromUri(base),
-        faceapi.nets.faceLandmark68Net.loadFromUri(base),
-      ])
-
-      console.log('[SparkQB] face-api.js models ready')
-      return faceapi
-    })
-  }
-  return faceApiPromise
-}
-
-async function detectFacesInFrame(videoEl) {
-  const faceapi = await getFaceApi()
-  try {
-    // Detect all faces with landmarks
-    const detections = await faceapi
-      .detectAllFaces(videoEl, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.35 }))
-      .withFaceLandmarks()
-
-    return detections.map(d => ({
-      topLeft:     [d.detection.box.x,                      d.detection.box.y],
-      bottomRight: [d.detection.box.x + d.detection.box.width,
-                    d.detection.box.y + d.detection.box.height],
-      landmarks:   d.landmarks.positions.map(p => ({ x: p.x, y: p.y })),
-    }))
-  } catch(e) {
-    console.warn('[SparkQB] Detection error:', e)
-    return []
-  }
-}
 
 // ── Icons ─────────────────────────────────────────────────────────────────────
 const I = ({ d, size = 20, sw = 1.8, fill = 'none' }) => (
@@ -69,6 +29,7 @@ const TOOLS = [
   { id:'eraser', label:'Erase', icon:'M20 20H7L3 16l10-10 7 7-1.5 1.5M6.5 17.5l10-10' },
 ]
 
+const BLUR_PAD = 1.25 // blur circle radius relative to the face it covers
 const PALETTE = ['#B2FF00','#004FFF','#FF0400','#F8F8F8','#FFD600','#FF6B00','#00E5FF','#101214']
 const SPEEDS  = [0.1, 0.25, 0.5, 1, 2]
 
@@ -371,10 +332,13 @@ export default function App() {
 
   // Face tracking refs
   const trackingRef    = useRef({})    // shapeId -> bool
-  const lastDetectRef  = useRef(0)     // timestamp of last detection
-  const DETECT_INTERVAL = 50           // ms between detections (~20fps)
-  const apiAvailable   = useRef(null)  // null=unknown, true/false
-  const lastKnownPos   = useRef({})    // shapeId -> {x,y,w,h} last detected position
+  const trackDataRef   = useRef({})    // shapeId -> { pts: [{t,cx,cy,r}], seed } in video px
+  const detectBusy     = useRef(false) // only one face detection in flight at a time
+  const snapRef        = useRef(null)  // offscreen canvas holding the frame being analysed
+  const frameTimeRef   = useRef(0)     // media time of the frame currently on screen
+  const fpsRef         = useRef(30)
+  const fpsEstRef      = useRef(new FpsEstimator())
+  const passRef        = useRef(null)  // running tracking pass { cancel }
 
   const hist = useHistory([])
   const { shapes, push, undo, redo, canUndo, canRedo } = hist
@@ -397,6 +361,7 @@ export default function App() {
 
 
   const [tfStatus,    setTfStatus]    = useState('idle') // idle|loading|ready|error
+  const [trackJob,    setTrackJob]    = useState(null)   // { id, progress } while a tracking pass runs
   const [tracking,    setTracking]    = useState({})     // shapeId -> bool (reactive mirror of trackingRef)
 
   const [unlocked, setUnlocked] = useState(isLeadSubmitted())
@@ -507,10 +472,10 @@ export default function App() {
     const bg = bgRef.current
     const ctx = c.getContext('2d')
     ctx.clearRect(0, 0, c.width, c.height)
-    const tm = trackMap ?? trackingRef.current
     list.forEach(s => {
       if (s.type === 'blur') {
-        renderCircleBlur(ctx, bg, s.cx, s.cy, s.r, s.id === sel)
+        const p = trackedBlurPos(s, c)
+        renderCircleBlur(ctx, bg, p.cx, p.cy, p.r, s.id === sel)
       } else renderShape(ctx, s, s.id === sel)
     })
     if (active) {
@@ -536,11 +501,10 @@ export default function App() {
       // Always render shapes every frame — never block on detection
       renderShapes(shapesRef.current, null, null, trackingRef.current)
 
-      // Fire face detection in background
-      const hasTracked = Object.values(trackingRef.current).some(Boolean)
-      if (hasTracked && ts - lastDetectRef.current > DETECT_INTERVAL) {
-        lastDetectRef.current = ts
-        detectAndUpdateBlurs() // intentionally NOT awaited
+      // Browsers without requestVideoFrameCallback: approximate frame time
+      if (vidRef.current && !vidRef.current.requestVideoFrameCallback) {
+        frameTimeRef.current = vidRef.current.currentTime
+        onFramePresented(frameTimeRef.current)
       }
 
       // Fire pose detection in background
@@ -555,63 +519,162 @@ export default function App() {
     return () => cancelAnimationFrame(rafRef.current)
   }, [videoMeta, renderBg])
 
-  // ── Face detection ────────────────────────────────────────────────────────────
-  async function detectAndUpdateBlurs() {
-    if (!vidRef.current) return
-    const cv = bgRef.current; if (!cv) return
-
-    const scaleX = cv.width  / (vidRef.current.videoWidth  || cv.width)
-    const scaleY = cv.height / (vidRef.current.videoHeight || cv.height)
-
-    let preds = []
-    try {
-      preds = await detectFacesInFrame(vidRef.current)
-      if (apiAvailable.current === null) {
-        apiAvailable.current = true
-        setTfStatus('ready')
+  // ── Presented-frame tracking ──────────────────────────────────────────────────
+  // requestVideoFrameCallback tells us exactly which frame is on screen (its
+  // media time), which drives frame-rate measurement and face tracking.
+  useEffect(() => {
+    const v = vidRef.current
+    if (!videoMeta || !v) return
+    let handle = null
+    const onFrame = (_now, meta) => {
+      frameTimeRef.current = meta.mediaTime
+      if (videoMeta.fpsSource !== 'container' && !v.paused) {
+        const est = fpsEstRef.current.add(meta)
+        if (est && (videoMeta.fpsSource === 'default' || Math.abs(est - fpsRef.current) / fpsRef.current > 0.01)) {
+          fpsRef.current = est
+          setVideoMeta(m => m && ({ ...m, fps: est, fpsSource: 'measured' }))
+        }
       }
-    } catch(e) {
-      apiAvailable.current = false
-      setTfStatus('error')
-      return
+      onFramePresented(meta.mediaTime)
+      handle = v.requestVideoFrameCallback(onFrame)
     }
+    if (v.requestVideoFrameCallback) handle = v.requestVideoFrameCallback(onFrame)
 
-    const currentShapes = shapesRef.current
-    let updated = false
+    // Some browsers don't present a frame callback for seeks while paused
+    const onSeeked = () => {
+      if (!v.paused) return
+      frameTimeRef.current = v.currentTime
+      onFramePresented(v.currentTime)
+    }
+    const onSeeking = () => fpsEstRef.current.last = null // gap isn't a frame delta
+    v.addEventListener('seeked', onSeeked)
+    v.addEventListener('seeking', onSeeking)
+    return () => {
+      if (handle !== null) v.cancelVideoFrameCallback(handle)
+      v.removeEventListener('seeked', onSeeked)
+      v.removeEventListener('seeking', onSeeking)
+    }
+  }, [videoMeta])
 
-    const newShapes = currentShapes.map(s => {
-      if (s.type !== 'blur' || !trackingRef.current[s.id]) return s
+  // ── Face tracking ─────────────────────────────────────────────────────────────
+  // Track points are stored against the middle of their frame, so a frame
+  // seen during playback (timestamp = frame start) and the same frame reached
+  // by stepping (timestamp = frame middle) are recognised as one frame.
+  const frameKey = t => frameCenterTime(frameIndex(t, fpsRef.current), fpsRef.current)
 
-      // Find closest detected face to current circle center
-      let closest = null, minDist = Infinity
-      preds.forEach(p => {
-        const [fx, fy]   = p.topLeft
-        const [fx2, fy2] = p.bottomRight
-        const fcx = (fx + fx2) / 2 * scaleX
-        const fcy = (fy + fy2) / 2 * scaleY
-        const dist = Math.hypot(fcx - s.cx, fcy - s.cy)
-        if (dist < minDist) { minDist = dist; closest = p }
-      })
+  // Video px -> canvas px for a blur shape (tracked shapes follow their track)
+  function trackedBlurPos(s, canvas) {
+    const td = trackingRef.current[s.id] && trackDataRef.current[s.id]
+    const v = vidRef.current
+    if (!td || !td.pts.length || !v?.videoWidth) return s
+    const p = sampleTrack(td.pts, frameKey(frameTimeRef.current), fpsRef.current)
+    const k = canvas.width / v.videoWidth
+    return { cx: p.cx * k, cy: p.cy * (canvas.height / v.videoHeight), r: p.r * k * BLUR_PAD }
+  }
 
-      // No face detected — hold last known position
-      if (!closest) return s
+  function untrackedIds(t) {
+    const tol = 0.25 / fpsRef.current
+    return Object.keys(trackingRef.current).filter(id =>
+      trackingRef.current[id] && trackDataRef.current[id] && !hasPointNear(trackDataRef.current[id].pts, t, tol))
+  }
 
-      const [tx, ty]   = closest.topLeft
-      const [tx2, ty2] = closest.bottomRight
-      const fw  = (tx2 - tx) * scaleX
-      const fh  = (ty2 - ty) * scaleY
-      const ncx = (tx + (tx2-tx)/2) * scaleX
-      const ncy = (ty + (ty2-ty)/2) * scaleY
-      const nr  = Math.max(fw, fh) / 2 * 1.25  // keep 25% padding
+  // Detect faces in the frame the video is showing right now and extend the
+  // given tracks with the result, stored against frame time t.
+  async function detectForFrame(ids, t) {
+    const v = vidRef.current
+    if (!v || !v.videoWidth) return
+    // Copy the frame now: the video may move on while the detector runs
+    const scale = Math.min(1, 640 / Math.max(v.videoWidth, v.videoHeight))
+    const snap = snapRef.current || (snapRef.current = document.createElement('canvas'))
+    snap.width = Math.round(v.videoWidth * scale)
+    snap.height = Math.round(v.videoHeight * scale)
+    snap.getContext('2d').drawImage(v, 0, 0, snap.width, snap.height)
 
-      updated = true
-      return { ...s, cx: ncx, cy: ncy, r: nr }
+    const faces = (await detectFaces(snap)).map(f => ({ cx: f.cx / scale, cy: f.cy / scale, r: f.r / scale }))
+    ids.forEach(id => {
+      const td = trackDataRef.current[id]
+      if (!td || !trackingRef.current[id]) return // untracked/erased meanwhile
+      const m = matchFace(faces, td.pts, td.seed, t)
+      if (m) insertPoint(td.pts, { t, ...m }, 0.25 / fpsRef.current)
     })
+  }
 
-    if (updated) {
-      shapesRef.current = newShapes
-      renderShapes(newShapes, null, null, trackingRef.current)
+  // Called for every frame shown (playback, stepping, scrubbing). Fills in
+  // frames the tracking pass didn't cover, e.g. scrubbing back before the
+  // point where tracking started. Never runs more than one detection at once.
+  function onFramePresented(rawT) {
+    if (detectBusy.current || passRef.current) return
+    const t = frameKey(rawT)
+    const ids = untrackedIds(t)
+    if (!ids.length) return
+    detectBusy.current = true
+    detectForFrame(ids, t)
+      .catch(e => console.warn('[SparkQB] Face detection error:', e))
+      .finally(() => {
+        detectBusy.current = false
+        // While paused nothing else will trigger a pass for the new frame
+        const v = vidRef.current
+        if (v && v.paused && frameKey(frameTimeRef.current) !== t) onFramePresented(frameTimeRef.current)
+      })
+  }
+
+  function seekAndWait(v, t) {
+    return new Promise(resolve => {
+      const done = () => { clearTimeout(timer); v.removeEventListener('seeked', done); resolve() }
+      const timer = setTimeout(done, 2000)
+      v.addEventListener('seeked', done)
+      v.currentTime = t
+    })
+  }
+
+  // Tracking pass: step through the clip from the current frame to the end,
+  // detecting every frame (every few frames for high-fps video). This makes
+  // the track dense and accurate however fast or slow the device is.
+  async function runTrackPass(id) {
+    const v = vidRef.current; if (!v) return
+    v.pause(); setPlaying(false)
+    passRef.current = { cancel: false }
+    const job = passRef.current
+    while (detectBusy.current) await new Promise(r => setTimeout(r, 20))
+
+    const fps = fpsRef.current
+    const stride = Math.max(1, Math.round(fps / 30)) // ~30 samples per second of video
+    const k0 = frameIndex(v.currentTime, fps)
+    const kLast = lastFrameIndex(v.duration, fps)
+    setTrackJob({ id, progress: 0 })
+    try {
+      for (let k = k0; k <= kLast && !job.cancel && trackingRef.current[id]; k += stride) {
+        const t = frameCenterTime(k, fps)
+        await seekAndWait(v, t)
+        frameTimeRef.current = t
+        await detectForFrame([id], t)
+        setTrackJob({ id, progress: (k - k0 + 1) / (kLast - k0 + 1) })
+        // Nothing under the circle at the start: give up early
+        if ((k - k0) / stride >= 9 && !trackDataRef.current[id]?.pts.length) break
+      }
+    } catch (e) {
+      console.error('[SparkQB] Tracking pass failed:', e)
+    } finally {
+      passRef.current = null
+      setTrackJob(null)
+      const td = trackDataRef.current[id]
+      if (td && !td.pts.length) {
+        stopTracking(id)
+        alert('No face found inside the blur circle. Move to a frame where the face is visible, draw the circle over it, and try again.')
+      }
+      // Back to where tracking started
+      const t0 = frameCenterTime(k0, fps)
+      await seekAndWait(v, t0)
+      frameTimeRef.current = t0
+      setCurrentT(t0)
     }
+  }
+
+  function stopTracking(id) {
+    if (passRef.current) passRef.current.cancel = true
+    delete trackingRef.current[id]
+    delete trackDataRef.current[id]
+    setTracking({ ...trackingRef.current })
   }
 
   // ── Pose detection ───────────────────────────────────────────────────────────
@@ -672,26 +735,29 @@ export default function App() {
 
   // Toggle tracking on a blur shape
   async function toggleTracking(shapeId) {
-    const already = trackingRef.current[shapeId]
-    if (already) {
-      trackingRef.current = { ...trackingRef.current, [shapeId]: false }
-      delete lastKnownPos.current[shapeId]
-      setTracking({ ...trackingRef.current })
-      return
-    }
+    if (trackingRef.current[shapeId]) { stopTracking(shapeId); return }
+    const shape = shapes.find(sh => sh.id === shapeId)
+    const v = vidRef.current, c = drRef.current
+    if (!shape || !v?.videoWidth || !c) return
     setTfStatus('loading')
     try {
-      await getFaceApi()  // preload — shows spinner while loading
+      await loadFaceDetector()  // preload — shows spinner while loading
       setTfStatus('ready')
     } catch(e) {
       console.error('[SparkQB] Model load failed:', e)
       setTfStatus('error')
-      alert('Could not load face tracking model. Make sure you have run download-model.js and committed the files to GitHub.')
+      alert('Could not load the face tracking model. Check your connection and try again.')
       return
+    }
+    // Seed the track with the drawn circle, converted to video pixels
+    const k = v.videoWidth / c.width
+    trackDataRef.current[shapeId] = {
+      pts: [],
+      seed: { cx: shape.cx * k, cy: shape.cy * (v.videoHeight / c.height), r: (shape.r / BLUR_PAD) * k },
     }
     trackingRef.current = { ...trackingRef.current, [shapeId]: true }
     setTracking({ ...trackingRef.current })
-    await detectAndUpdateBlurs()
+    runTrackPass(shapeId)
   }
 
   // ── Pointer events ────────────────────────────────────────────────────────────
@@ -720,8 +786,7 @@ export default function App() {
       const hit = [...shapes].reverse().find(s => hitTest(s, pos.x, pos.y))
       if (hit) {
         // Clean up tracking
-        delete trackingRef.current[hit.id]
-        setTracking({ ...trackingRef.current })
+        stopTracking(hit.id)
         push(shapes.filter(s => s.id !== hit.id))
       }
       return
@@ -892,7 +957,7 @@ export default function App() {
       : s.type==='blur' ? s.r > 10 : false
     if (valid) {
       const committed = s.type === 'blur'
-        ? { ...s, r: s.r * 1.25 }
+        ? { ...s, r: s.r * BLUR_PAD }
         : s
       push([...shapes, committed])
     }
@@ -921,27 +986,34 @@ export default function App() {
   // ── Video ─────────────────────────────────────────────────────────────────────
   function onFileLoad(e) {
     const file = e.target.files?.[0]; if (!file) return
+    e.target.value = '' // allow re-loading the same file
     // Revoke previous URL to avoid memory leak
     if (vidRef.current.src) URL.revokeObjectURL(vidRef.current.src)
+    // Tracks belong to the old clip
+    trackingRef.current = {}; trackDataRef.current = {}; setTracking({})
+    fpsEstRef.current.reset()
+    frameTimeRef.current = 0
+    setPlaying(false)
+
+    const fpsProbe = probeFrameRate(file) // reads the MP4/MOV header in parallel
     const url = URL.createObjectURL(file)
     const v   = vidRef.current
     v.muted   = true
     v.src     = url
     v.load()  // required on Safari to trigger metadata load
-    v.onloadedmetadata = () => {
-      let fps = 60
-      try {
-        if (v.videoTracks?.[0]) {
-          const fr = v.videoTracks[0].getSettings().frameRate
-          if (fr && fr > 0) fps = Math.round(fr)
-        }
-      } catch(e) {}
-      setVideoMeta({ w: v.videoWidth, h: v.videoHeight, fps })
+    v.onloadedmetadata = async () => {
+      const info = await fpsProbe
+      if (v.src !== url) return // another file was picked meanwhile
+      // Without container info, start at 30 and refine from playback
+      const fps = info?.fps || 30
+      fpsRef.current = fps
+      console.log('[SparkQB] Frame rate:', info ? `${fps} (container)` : 'unknown, measuring during playback')
+      setVideoMeta({ w: v.videoWidth, h: v.videoHeight, fps, fpsSource: info ? 'container' : 'default' })
       setDuration(v.duration)
       setCurrentT(0)
       resetView()
       // Show first frame immediately
-      v.currentTime = 0.001
+      v.currentTime = frameCenterTime(0, fps)
     }
     v.onerror = (err) => console.error('Video load error:', err)
   }
@@ -977,7 +1049,11 @@ export default function App() {
   function stepFrame(dir) {
     const v = vidRef.current; if (!v) return
     v.pause(); setPlaying(false)
-    v.currentTime = Math.max(0, Math.min(duration, v.currentTime + dir / (videoMeta?.fps || 30)))
+    const fps = fpsRef.current
+    const k = frameIndex(v.currentTime, fps) + dir
+    const last = lastFrameIndex(v.duration || duration, fps)
+    const t = frameCenterTime(Math.max(0, Math.min(last, k)), fps)
+    v.currentTime = t; setCurrentT(t)
   }
 
   function cycleSpeed() {
@@ -1044,7 +1120,7 @@ export default function App() {
           <button className="tb-btn" onClick={exportImg} title="Export PNG">
             <I d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3" size={18}/>
           </button>
-          <button className="tb-btn red" onClick={() => { push([]); setSelId(null); trackingRef.current = {}; setTracking({}) }} title="Clear all">
+          <button className="tb-btn red" onClick={() => { push([]); setSelId(null); trackingRef.current = {}; trackDataRef.current = {}; setTracking({}) }} title="Clear all">
             <I d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" size={18}/>
           </button>
           <button className={`pose-btn ${poseEnabled ? 'active' : ''}`}
@@ -1247,7 +1323,7 @@ export default function App() {
             </button>
             <button className="blur-del-btn"
               onPointerDown={e => e.stopPropagation()}
-              onClick={e => { e.stopPropagation(); push(shapes.filter(s => s.id !== activeBlurId)); delete trackingRef.current[activeBlurId]; setTracking({...trackingRef.current}); setSelId(null) }}>
+              onClick={e => { e.stopPropagation(); push(shapes.filter(s => s.id !== activeBlurId)); stopTracking(activeBlurId); setSelId(null) }}>
               <I d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" size={13}/> DELETE
             </button>
           </div>
@@ -1323,8 +1399,12 @@ export default function App() {
             </div>
           </div>
           <button className="speed-btn" onClick={cycleSpeed}>{SPEEDS[speedIdx]}×</button>
-          <span className="tc">{fmt(currentT)}</span>
-          {videoMeta.fps && <span className="fps-badge">{Math.round(videoMeta.fps)}fps</span>}
+          <span className="tc">{fmt(currentT)} <span className="tc-frame">F{frameIndex(currentT, videoMeta.fps)}</span></span>
+          <span className="fps-badge" title={videoMeta.fpsSource === 'container' ? 'Frame rate read from file'
+            : videoMeta.fpsSource === 'measured' ? 'Frame rate measured during playback'
+            : 'Frame rate unknown — press play to measure it'}>
+            {videoMeta.fpsSource === 'default' ? '?' : formatFps(videoMeta.fps)}fps
+          </span>
 
         </div>
       )}
@@ -1391,6 +1471,22 @@ export default function App() {
       })()}
 
 
+
+      {/* Tracking pass progress — blocks input while the video is being stepped */}
+      {trackJob && (
+        <div className="track-job">
+          <div className="track-job-card">
+            <div className="track-job-title"><span className="spin">⟳</span> TRACKING FACE</div>
+            <div className="track-job-bar"><div style={{ width: `${Math.round(trackJob.progress * 100)}%` }}/></div>
+            <div className="track-job-row">
+              <span className="track-job-pct">{Math.round(trackJob.progress * 100)}%</span>
+              <button className="btn-sec" onClick={() => { if (passRef.current) passRef.current.cancel = true }}>
+                Stop here
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Player label modal */}
       {lblModal && (
