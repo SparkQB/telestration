@@ -31,11 +31,23 @@ const TOOLS = [
   { id:'circle', label:'Circle',icon:'M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2 2 6.477 2 12s4.477 10 10 10z' },
   { id:'rect',   label:'Box',   icon:'M3 3h18v18H3z' },
   { id:'text',   label:'Text',  icon:'M4 7V4h16v3M9 20h6M12 4v16' },
-  { id:'blur',   label:'Blur',  icon:null },
+  { id:'blur',   label:'Blur',  icon:['M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2 2 6.477 2 12s4.477 10 10 10z','M8 8h2v2H8zM14 8h2v2h-2zM11 11h2v2h-2zM8 14h2v2H8zM14 14h2v2h-2z'] },
   { id:'gonio',  label:'Angle', icon:'M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2 2 6.477 2 12s4.477 10 10 10zM12 12l-4-4M12 12l4-4M12 12v5' },
   { id:'select', label:'Move',  icon:'M5 3l14 9-7 1-4 7z' },
   { id:'eraser', label:'Erase', icon:'M20 20H7L3 16l10-10 7 7-1.5 1.5M6.5 17.5l10-10' },
 ]
+
+// Tool bar groups: draw, shapes, film tools, edit
+const TOOL_GROUPS = [['pen', 'line', 'arrow'], ['circle', 'rect', 'text'], ['blur', 'gonio'], ['select', 'eraser']]
+const TOOL_BY_ID = Object.fromEntries(TOOLS.map(t => [t.id, t]))
+const SHAPE_NAMES = { pen: 'Pen', line: 'Line', arrow: 'Arrow', circle: 'Circle', rect: 'Box', text: 'Text',
+  blur: 'Blur', gonio: 'Angle', 'player-o': 'Player', 'player-x': 'Player', route: 'Route' }
+const TOOL_HINTS = {
+  blur:   'Drag a circle over a face',
+  gonio:  'Tap 3 points, the middle one is the angle',
+  select: 'Tap a drawing to select it, drag to move it',
+  eraser: 'Tap a drawing to erase it',
+}
 
 const BLUR_PAD = 1.25 // blur circle radius relative to the face it covers
 const PALETTE = ['#B2FF00','#004FFF','#FF0400','#F8F8F8','#FFD600','#FF6B00','#00E5FF','#101214']
@@ -1154,8 +1166,11 @@ export default function App() {
 
 
   function handleToolClick(id) {
-    if (tool === id) setPopover(popover === id ? null : id)
-    else { setTool(id); setSelId(null); setPopover(null) }
+    setTool(id); setSelId(null)
+  }
+
+  function deleteShape(id) {
+    push(shapes.filter(s => s.id !== id)); stopTracking(id); setSelId(null)
   }
 
   const isPortrait = videoMeta ? videoMeta.h > videoMeta.w : false
@@ -1315,105 +1330,6 @@ export default function App() {
           </button>
         )}
 
-        {/* Tool palette */}
-        <div className={`palette ${isPortrait ? 'palette-right' : 'palette-bottom'}`}
-          onClick={e => e.stopPropagation()}>
-          {TOOLS.map(t => (
-            <div key={t.id} className="pal-item">
-              <button className={`pal-btn ${tool===t.id?'active':''} ${t.id==='blur'?'pal-btn-text':''}`}
-                title={t.label} onClick={() => handleToolClick(t.id)}>
-                {t.icon ? <I d={t.icon} size={20}/> : <span className="pal-text-label">{t.label}</span>}
-              </button>
-              {popover === t.id && tool === t.id && (
-                <div className={`tool-popover ${isPortrait ? 'pop-left' : 'pop-top'}`}
-                  onClick={e => e.stopPropagation()}>
-                  <div className="pop-head">{t.label.toUpperCase()}</div>
-                  {(t.id === 'line' || t.id === 'arrow') && (
-                  <div className="pop-dotted-row">
-                    <span className="pop-label">STYLE</span>
-                    <div className="pop-dotted-btns">
-                      <button className={`pop-dot-btn ${!ts.dotted ? 'active' : ''}`}
-                        onClick={() => updateStyle('dotted', false)}>──</button>
-                      <button className={`pop-dot-btn ${ts.dotted ? 'active' : ''}`}
-                        onClick={() => updateStyle('dotted', true)}>- -</button>
-                    </div>
-                  </div>
-                )}
-                {t.id === 'text' && (
-                  <div className="pop-text-options">
-                    <div className="pop-label">TEXT COLOR</div>
-                    <div className="pop-swatches">
-                      {PALETTE.map(c => (
-                        <button key={c} className={`pop-sw ${ts.textColor===c?'sel':''}`}
-                          style={{ background:c, border: c==='#101214'?'1px solid rgba(255,255,255,0.2)':'none' }}
-                          onClick={() => updateStyle('textColor', c)}/>
-                      ))}
-                    </div>
-                    <div className="pop-label">BACKGROUND</div>
-                    <div className="pop-dotted-btns">
-                      <button className={`pop-dot-btn ${ts.textBg!==false?'active':''}`}
-                        onClick={() => updateStyle('textBg', true)}>ON</button>
-                      <button className={`pop-dot-btn ${ts.textBg===false?'active':''}`}
-                        onClick={() => updateStyle('textBg', false)}>OFF</button>
-                    </div>
-                  </div>
-                )}
-                {t.id !== 'blur' && t.id !== 'eraser' && t.id !== 'select' && t.id !== 'text' && (
-                    <>
-                      <div className="pop-label">COLOR</div>
-                      <div className="pop-swatches">
-                        {PALETTE.map(c => (
-                          <button key={c} className={`pop-sw ${ts.color===c?'sel':''}`}
-                            style={{background:c, border: c==='#101214'?'1px solid rgba(255,255,255,0.2)':'none'}}
-                            onClick={() => updateStyle('color', c)}/>
-                        ))}
-                        <input type="color" value={ts.color} onChange={e => updateStyle('color', e.target.value)} title="Custom"/>
-                      </div>
-                      <div className="pop-label">THICKNESS</div>
-                      <div className="pop-slider-wrap">
-                        <input type="range" min={1} max={14} step={1} value={ts.lw}
-                          onChange={e => updateStyle('lw', +e.target.value)} className="pop-slider"/>
-                        <span className="pop-val">{ts.lw}px</span>
-                      </div>
-                      <div className="pop-label">OPACITY</div>
-                      <div className="pop-slider-wrap">
-                        <input type="range" min={0.1} max={1} step={0.05} value={ts.opacity}
-                          onChange={e => updateStyle('opacity', +e.target.value)} className="pop-slider"/>
-                        <span className="pop-val">{Math.round(ts.opacity*100)}%</span>
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-
-        {/* Floating blur controls — bottom left when a blur is selected */}
-        {activeBlurShape && (
-          <div className="blur-controls" onClick={e => e.stopPropagation()}>
-            <span className="blur-controls-label">BLUR</span>
-            <button
-              className={`track-btn ${tracking[activeBlurId] ? 'tracking' : ''}`}
-              onClick={() => toggleTracking(activeBlurId)}
-              disabled={tfStatus === 'loading'}
-            >
-              {tfStatus === 'loading' ? (
-                <><span className="spin">⟳</span> LOADING…</>
-              ) : tracking[activeBlurId] ? (
-                <>● TRACKING</>
-              ) : (
-                <>TRACK FACE</>
-              )}
-            </button>
-            <button className="blur-del-btn"
-              onPointerDown={e => e.stopPropagation()}
-              onClick={e => { e.stopPropagation(); push(shapes.filter(s => s.id !== activeBlurId)); stopTracking(activeBlurId); setSelId(null) }}>
-              <I d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" size={13}/> DELETE
-            </button>
-          </div>
-        )}
-
         {/* Inline text input */}
         {pendingTxt && (() => {
           const c = bgRef.current
@@ -1449,14 +1365,97 @@ export default function App() {
           )
         })()}
 
-        {/* Generic delete for non-blur selected */}
-        {selId && !selectedIsBlur && (
-          <button className="del-btn"
-            onClick={() => { push(shapes.filter(s => s.id !== selId)); setSelId(null) }}>
-            <I d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" size={14}/> Delete
-          </button>
-        )}
       </div>
+
+      {/* Tool bar: tools on the left, the current tool's options on the right */}
+      {videoMeta && (
+        <div className="drawbar" onClick={e => e.stopPropagation()}>
+          <div className="tool-row">
+            {TOOL_GROUPS.map((g, gi) => (
+              <div key={gi} className="tool-group">
+                {g.map(id => (
+                  <button key={id} className={`pal-btn ${tool === id ? 'active' : ''}`}
+                    title={TOOL_BY_ID[id].label} onClick={() => handleToolClick(id)}>
+                    <I d={TOOL_BY_ID[id].icon} size={19}/>
+                  </button>
+                ))}
+              </div>
+            ))}
+          </div>
+          <div className="tool-opts">
+            <span className="opt-name">
+              {selectedShape ? `${SHAPE_NAMES[selectedShape.type] || 'Drawing'} selected` : TOOL_BY_ID[tool].label}
+            </span>
+            {activeBlurShape ? (
+              <div className="opt-actions">
+                <button className={`track-btn ${tracking[activeBlurId] ? 'tracking' : ''}`}
+                  onClick={() => toggleTracking(activeBlurId)} disabled={tfStatus === 'loading'}>
+                  {tfStatus === 'loading' ? <><span className="spin">⟳</span> Loading…</>
+                    : tracking[activeBlurId] ? <>● Tracking</> : <>Track face</>}
+                </button>
+                <button className="opt-del" onClick={() => deleteShape(activeBlurId)}>
+                  <I d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" size={14}/> Delete
+                </button>
+              </div>
+            ) : selectedShape ? (
+              <div className="opt-actions">
+                <button className="opt-del" onClick={() => deleteShape(selId)}>
+                  <I d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" size={14}/> Delete
+                </button>
+              </div>
+            ) : TOOL_HINTS[tool] ? (
+              <span className="opt-hint">{TOOL_HINTS[tool]}</span>
+            ) : tool === 'text' ? (
+              <>
+                <div className="opt-swatches">
+                  {PALETTE.map(c => (
+                    <button key={c} className={`opt-sw ${ts.textColor === c ? 'sel' : ''}`} style={{ background: c }}
+                      title={c} onClick={() => updateStyle('textColor', c)}/>
+                  ))}
+                </div>
+                <div className="opt-seg">
+                  <span className="opt-label">Box</span>
+                  <button className={ts.textBg !== false ? 'active' : ''} onClick={() => updateStyle('textBg', true)}>On</button>
+                  <button className={ts.textBg === false ? 'active' : ''} onClick={() => updateStyle('textBg', false)}>Off</button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="opt-swatches">
+                  {PALETTE.map(c => (
+                    <button key={c} className={`opt-sw ${ts.color === c ? 'sel' : ''}`} style={{ background: c }}
+                      title={c} onClick={() => updateStyle('color', c)}/>
+                  ))}
+                  <label className={`opt-sw opt-sw-custom ${PALETTE.includes(ts.color) ? '' : 'sel'}`} title="Custom color"
+                    style={PALETTE.includes(ts.color) ? undefined : { background: ts.color }}>
+                    <input type="color" value={ts.color} onChange={e => updateStyle('color', e.target.value)}/>
+                  </label>
+                </div>
+                <label className="opt-slider">
+                  <span className="opt-label">Size</span>
+                  <input type="range" min={1} max={14} step={1} value={ts.lw} onChange={e => updateStyle('lw', +e.target.value)}/>
+                  <span className="opt-val">{ts.lw}</span>
+                </label>
+                <label className="opt-slider">
+                  <span className="opt-label">Opacity</span>
+                  <input type="range" min={0.1} max={1} step={0.05} value={ts.opacity} onChange={e => updateStyle('opacity', +e.target.value)}/>
+                  <span className="opt-val">{Math.round(ts.opacity * 100)}%</span>
+                </label>
+                {(tool === 'line' || tool === 'arrow') && (
+                  <div className="opt-seg">
+                    <button className={!ts.dotted ? 'active' : ''} onClick={() => updateStyle('dotted', false)} title="Solid">
+                      <I d="M4 12h16" size={16}/>
+                    </button>
+                    <button className={ts.dotted ? 'active' : ''} onClick={() => updateStyle('dotted', true)} title="Dashed">
+                      <I d="M3 12h3M10 12h4M18 12h3" size={16}/>
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Video controls */}
       {videoMeta && (
