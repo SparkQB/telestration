@@ -195,7 +195,7 @@ input  { outline: none; }
   flex-shrink: 0; border: 1px solid var(--card-border); transition: all .12s;
 }
 .vb:hover { border-color: var(--text); }
-.vb.play { background: var(--lime); color: var(--ink); border-radius: 50%; width: 44px; height: 44px; border: none; margin: 0 2px; }
+.vb.play { background: #fff; color: var(--ink); border-radius: 50%; width: 44px; height: 44px; border: none; margin: 0 2px; }
 .vb.play:hover { filter: brightness(1.06); }
 .scrub-wrap {
   flex: 1; min-width: 0; display: flex; align-items: center;
@@ -379,62 +379,3 @@ input  { outline: none; }
 /* Source video: kept rendered (not display:none) so Safari keeps decoding
    frames for seeks while paused; the canvases show the picture. */
 .src-video { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
-
-/* ── Drawing tools: light theme ─────────────────────────────────────────────
-   White surfaces with the design system's buttons: black primary, outline
-   secondary, and the selected tool as the black box with a lime icon (the
-   Load Film arrow box). */
-.palette {
-  background: #fff; border: none; padding: 5px; gap: 2px;
-  box-shadow: 0 10px 32px rgba(0,0,0,0.35);
-}
-.pal-btn { color: var(--ink); border-radius: var(--r-sm); }
-.pal-btn:hover { background: #eef0f2; color: var(--ink); }
-.pal-btn.active { background: #000; color: var(--lime); }
-.pal-text-label { font-size: 10px; }
-
-.tool-popover {
-  background: #fff; border: none; color: var(--ink);
-  padding: 14px; width: 204px;
-  box-shadow: 0 16px 48px rgba(0,0,0,0.4);
-}
-.pop-head {
-  font-family: var(--font-mono); font-weight: 700; font-size: 12px; letter-spacing: 0.08em;
-  color: var(--ink); margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid #e5e7ea;
-}
-.pop-label { color: #6b7076; font-size: 10px; margin-bottom: 8px; }
-.pop-val { color: var(--ink); font-size: 11px; }
-.pop-swatches { gap: 6px; margin-bottom: 12px; }
-.pop-sw { width: 24px; height: 24px; border-radius: var(--r-tag); box-shadow: inset 0 0 0 1px rgba(0,0,0,0.12); }
-.pop-sw:hover { transform: none; filter: brightness(0.95); }
-.pop-sw.sel { outline: 2px solid #000; outline-offset: 2px; }
-.tool-popover input[type=color] {
-  width: 24px; height: 24px; padding: 0; border: none; border-radius: var(--r-tag);
-  background: conic-gradient(#FF0400, #FFD600, #B2FF00, #00E5FF, #004FFF, #FF00D4, #FF0400);
-  cursor: pointer; -webkit-appearance: none; appearance: none;
-}
-.tool-popover input[type=color]::-webkit-color-swatch-wrapper { padding: 0; }
-.tool-popover input[type=color]::-webkit-color-swatch { border: none; opacity: 0; }
-.tool-popover input[type=range]::-webkit-slider-runnable-track { background: #e5e7ea; height: 4px; }
-.tool-popover input[type=range]::-moz-range-track { background: #e5e7ea; height: 4px; }
-.tool-popover input[type=range]::-webkit-slider-thumb { background: #000; border: 2px solid #fff; box-shadow: 0 0 0 1px #000; margin-top: -6px; }
-.tool-popover input[type=range]::-moz-range-thumb { background: #000; border: 2px solid #fff; }
-.pop-dot-btn { background: #fff; color: var(--ink); border: 1px solid var(--ink); padding: 7px 10px; }
-.pop-dot-btn:hover { background: #eef0f2; color: var(--ink); }
-.pop-dot-btn.active { background: #000; color: #fff; border-color: #000; }
-
-.blur-controls { background: #fff; border: none; padding: 6px; gap: 6px; box-shadow: 0 10px 32px rgba(0,0,0,0.35); }
-.blur-controls-label { color: #6b7076; margin: 0 4px 0 6px; }
-.track-btn { height: 34px; padding: 0 12px; background: #000; color: #fff; border: 1px solid #000; }
-.track-btn:hover:not(:disabled) { border-color: #000; filter: brightness(1.6); }
-.track-btn.tracking { background: var(--lime); color: var(--ink); border-color: var(--lime); }
-.blur-del-btn { height: 34px; padding: 0 12px; background: #fff; color: var(--red); border: 1px solid var(--red); }
-.blur-del-btn:hover { background: rgba(255,4,0,.08); color: var(--red); border-color: var(--red); }
-
-.del-btn { background: #fff; color: var(--red); border: 1px solid var(--red); box-shadow: 0 10px 32px rgba(0,0,0,0.35); }
-.zoom-reset { background: #fff; color: var(--ink); border: none; box-shadow: 0 10px 32px rgba(0,0,0,0.35); }
-.zoom-reset:hover { background: #eef0f2; }
-/* Narrow screens: blur controls sit above the tool bar instead of beside it */
-@media (max-width: 760px) {
-  .blur-controls { left: 50%; transform: translateX(-50%); bottom: 64px; }
-}
