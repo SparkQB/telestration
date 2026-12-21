@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState, useCallback } from 'react'
+import React, { useRef, useEffect, useState, useCallback, useSyncExternalStore } from 'react'
 import sparkqbLogo from './assets/sparkqb-logo.svg'
 import sparkqbMark from './assets/sparkqb-logomark.svg'
 import iconArrow from './assets/icon-arrow.svg'
@@ -328,6 +328,42 @@ function gonioHitPoint(s, x, y) {
 }
 
 // ── App ───────────────────────────────────────────────────────────────────────
+// ── Playback time ──────────────────────────────────────────────────────────────
+// The playhead changes every frame. Keeping it out of App state means only the
+// scrubber and timecode re-render during playback, not the whole app.
+function createTimeStore() {
+  let t = 0
+  const subs = new Set()
+  return {
+    get: () => t,
+    set(v) { if (v !== t) { t = v; subs.forEach(f => f()) } },
+    subscribe(f) { subs.add(f); return () => subs.delete(f) },
+  }
+}
+
+function fmtTime(t) {
+  const m  = Math.floor(t / 60)
+  const s  = Math.floor(t % 60)
+  const ms = Math.floor((t % 1) * 100)
+  return `${m}:${String(s).padStart(2,'0')}.${String(ms).padStart(2,'0')}`
+}
+
+function ScrubFill({ store, duration }) {
+  const t = useSyncExternalStore(store.subscribe, store.get)
+  const pct = duration ? Math.min(100, (t / duration) * 100) : 0
+  return (
+    <div className="scrub-track">
+      <div className="scrub-fill" style={{ width: `${pct}%` }}/>
+      <div className="scrub-thumb" style={{ left: `${pct}%` }}/>
+    </div>
+  )
+}
+
+function TimeCode({ store, fps }) {
+  const t = useSyncExternalStore(store.subscribe, store.get)
+  return <span className="tc">{fmtTime(t)} <span className="tc-frame">F{frameIndex(t, fps)}</span></span>
+}
+
 export default function App() {
   const bgRef   = useRef(null)
   const drRef   = useRef(null)
@@ -356,7 +392,9 @@ export default function App() {
   const [popover,     setPopover]     = useState(null)
   const [videoMeta,   setVideoMeta]   = useState(null)
   const [playing,     setPlaying]     = useState(false)
-  const [currentT,    setCurrentT]    = useState(0)
+  const timeStore = useRef(null)
+  if (!timeStore.current) timeStore.current = createTimeStore()
+  const setCurrentT = t => timeStore.current.set(t)
   const [duration,    setDuration]    = useState(0)
   const [speedIdx,    setSpeedIdx]    = useState(3)
   const [selId,         setSelId]         = useState(null)
@@ -376,6 +414,10 @@ export default function App() {
 
   const drawing      = useRef(false)
   const scrubbing    = useRef(false)
+  const seekTarget   = useRef(null)  // latest scrub position waiting for the current seek
+  const dirtyRef     = useRef(true)  // canvases need a redraw
+  const dragPreview  = useRef(null)  // shape being dragged, drawn in place of the original
+  const selIdRef     = useRef(null)
   const scrubTrack   = useRef(null)
   const stroke  = useRef(null)
   const dragSt  = useRef(null)
@@ -448,7 +490,7 @@ export default function App() {
       r.current.style.width  = w + 'px'; r.current.style.height = h + 'px'
     })
     renderBg()
-    renderShapes(shapes)
+    drawScene()
   }, [videoMeta, shapes])
 
   useEffect(() => {
@@ -489,7 +531,14 @@ export default function App() {
     }
   }, [])
 
-  useEffect(() => { renderShapes(shapes, null, selId) }, [shapes, selId, renderShapes])
+  // Draw every committed shape, with the one being dragged at its new position
+  function drawScene() {
+    const d = dragPreview.current
+    const list = d ? shapesRef.current.map(s => s.id === d.id ? d : s) : shapesRef.current
+    renderShapes(list, null, d ? d.id : selIdRef.current)
+  }
+
+  useEffect(() => { selIdRef.current = selId; drawScene() }, [shapes, selId, renderShapes])
   useEffect(() => { renderPoseOverlay() }, [enabledAngles])
   useEffect(() => { poseEnabledRef.current = poseEnabled }, [poseEnabled])
   useEffect(() => { enabledAnglesRef.current = enabledAngles; renderPoseOverlay() }, [enabledAngles])
@@ -498,12 +547,18 @@ export default function App() {
   // ── Video frame loop ──────────────────────────────────────────────────────────
   useEffect(() => {
     if (!videoMeta) return
+    let lastT = -1
     const loop = (ts) => {
-      renderBg()
-      if (vidRef.current && !scrubbing.current) setCurrentT(vidRef.current.currentTime)
-
-      // Always render shapes every frame — never block on detection
-      renderShapes(shapesRef.current, null, null, trackingRef.current)
+      const v = vidRef.current
+      // Redraw only when the picture can have changed: playing, a new frame
+      // after a seek, or an edit. Idle while paused costs nothing.
+      if (v && (dirtyRef.current || !v.paused || v.currentTime !== lastT)) {
+        dirtyRef.current = false
+        lastT = v.currentTime
+        renderBg()
+        drawScene()
+      }
+      if (v && !scrubbing.current) setCurrentT(v.currentTime)
 
       // Browsers without requestVideoFrameCallback: approximate frame time
       if (vidRef.current && !vidRef.current.requestVideoFrameCallback) {
@@ -532,6 +587,7 @@ export default function App() {
     let handle = null
     const onFrame = (_now, meta) => {
       frameTimeRef.current = meta.mediaTime
+      dirtyRef.current = true
       if (videoMeta.fpsSource !== 'container' && !v.paused) {
         const est = fpsEstRef.current.add(meta)
         if (est && (videoMeta.fpsSource === 'default' || Math.abs(est - fpsRef.current) / fpsRef.current > 0.01)) {
@@ -546,6 +602,13 @@ export default function App() {
 
     // Some browsers don't present a frame callback for seeks while paused
     const onSeeked = () => {
+      dirtyRef.current = true
+      if (seekTarget.current !== null) {
+        // Scrubbing moved on while this seek ran: go to the newest position
+        const t = seekTarget.current; seekTarget.current = null
+        v.currentTime = t
+        return
+      }
       if (!v.paused) return
       frameTimeRef.current = v.currentTime
       onFramePresented(v.currentTime)
@@ -604,6 +667,7 @@ export default function App() {
       const p = trackStep(faces, heads, snap, scale, td, t)
       if (p) insertPoint(td.pts, p, 0.25 / fpsRef.current)
     })
+    dirtyRef.current = true // show the new track point even while paused
   }
 
   // Called for every frame shown (playback, stepping, scrubbing). Fills in
@@ -854,10 +918,10 @@ export default function App() {
         )
         m = { ...o, pts: newPts }
       } else if (o.type==='pen'||o.type==='route') m = { ...o, pts: o.pts.map(p=>({x:p.x+dx,y:p.y+dy})) }
-      else if (o.type==='arrow')  m = { ...o, x1:o.x1+dx, y1:o.y1+dy, x2:o.x2+dx, y2:o.y2+dy }
-      else if (o.type==='circle') m = { ...o, cx:o.cx+dx, cy:o.cy+dy }
+      else if (o.type==='line' || o.type==='arrow') m = { ...o, x1:o.x1+dx, y1:o.y1+dy, x2:o.x2+dx, y2:o.y2+dy }
+      else if (o.type==='circle' || o.type==='blur') m = { ...o, cx:o.cx+dx, cy:o.cy+dy }
       else m = { ...o, x:o.x+dx, y:o.y+dy }
-      if (m) renderShapes(shapes.map(s=>s.id===m.id?m:s), null, m.id, trackingRef.current)
+      if (m) { dragPreview.current = m; drawScene() }
       return
     }
 
@@ -913,8 +977,9 @@ export default function App() {
       } else if (o.type==='pen') m = { ...o, pts: o.pts.map(p=>({x:p.x+dx,y:p.y+dy})) }
       else if (o.type==='line')   m = { ...o, x1:o.x1+dx,y1:o.y1+dy,x2:o.x2+dx,y2:o.y2+dy }
       else if (o.type==='arrow')  m = { ...o, x1:o.x1+dx,y1:o.y1+dy,x2:o.x2+dx,y2:o.y2+dy }
-      else if (o.type==='circle') m = { ...o, cx:o.cx+dx,cy:o.cy+dy }
+      else if (o.type==='circle' || o.type==='blur') m = { ...o, cx:o.cx+dx,cy:o.cy+dy }
       else m = { ...o, x:o.x+dx, y:o.y+dy }
+      dragPreview.current = null
       if (m) push(shapes.map(s=>s.id===m.id?m:s))
       dragSt.current = null; gonioDragPoint.current = -1; return
     }
@@ -963,7 +1028,7 @@ export default function App() {
         : s
       push([...shapes, committed])
     }
-    else renderShapes(shapes, null, selId, trackingRef.current)
+    else drawScene()
   }
 
   // ── Text / label ──────────────────────────────────────────────────────────────
@@ -1035,9 +1100,16 @@ export default function App() {
     }
   }
 
+  // Safari restarts a seek every time currentTime is set, so setting it on
+  // every pointer move during a scrub never lets a frame finish decoding.
+  // Run one seek at a time and jump to the newest position when it lands.
   function seek(val) {
     const v = vidRef.current; if (!v) return
-    v.currentTime = parseFloat(val); setCurrentT(parseFloat(val))
+    const t = parseFloat(val)
+    setCurrentT(t)
+    if (v.seeking) { seekTarget.current = t; return }
+    seekTarget.current = null
+    v.currentTime = t
   }
 
   function scrubFromPointer(e) {
@@ -1055,6 +1127,7 @@ export default function App() {
     const k = frameIndex(v.currentTime, fps) + dir
     const last = lastFrameIndex(v.duration || duration, fps)
     const t = frameCenterTime(Math.max(0, Math.min(last, k)), fps)
+    seekTarget.current = null
     v.currentTime = t; setCurrentT(t)
   }
 
@@ -1064,12 +1137,6 @@ export default function App() {
     if (vidRef.current) vidRef.current.playbackRate = SPEEDS[next]
   }
 
-  function fmt(t) {
-    const m  = Math.floor(t / 60)
-    const s  = Math.floor(t % 60)
-    const ms = Math.floor((t % 1) * 100)
-    return `${m}:${String(s).padStart(2,'0')}.${String(ms).padStart(2,'0')}`
-  }
 
 
 
@@ -1408,16 +1475,13 @@ export default function App() {
               scrubFromPointer(e)
             }}
             onPointerMove={e => { if (scrubbing.current) scrubFromPointer(e) }}
-            onPointerUp={e => { scrubbing.current = false; scrubFromPointer(e) }}
+            onPointerUp={e => { scrubFromPointer(e); scrubbing.current = false }}
             onPointerCancel={() => { scrubbing.current = false }}
           >
-            <div className="scrub-track">
-              <div className="scrub-fill" style={{ width: `${duration ? (currentT/duration)*100 : 0}%` }}/>
-              <div className="scrub-thumb" style={{ left: `${duration ? (currentT/duration)*100 : 0}%` }}/>
-            </div>
+            <ScrubFill store={timeStore.current} duration={duration}/>
           </div>
           <button className="speed-btn" onClick={cycleSpeed}>{SPEEDS[speedIdx]}×</button>
-          <span className="tc">{fmt(currentT)} <span className="tc-frame">F{frameIndex(currentT, videoMeta.fps)}</span></span>
+          <TimeCode store={timeStore.current} fps={videoMeta.fps}/>
           <span className="fps-badge" title={videoMeta.fpsSource === 'container' ? 'Frame rate read from file'
             : videoMeta.fpsSource === 'measured' ? 'Frame rate measured during playback'
             : 'Frame rate unknown — press play to measure it'}>
@@ -1427,7 +1491,7 @@ export default function App() {
         </div>
       )}
 
-      <video ref={vidRef} style={{display:'none'}} playsInline loop muted onEnded={() => setPlaying(false)}/>
+      <video ref={vidRef} className="src-video" playsInline loop muted onEnded={() => setPlaying(false)}/>
       <input ref={fileRef} type="file" accept="video/*" style={{display:'none'}} onChange={onFileLoad}/>
 
       {/* Floating joint angle table — draggable, inline toggles */}
